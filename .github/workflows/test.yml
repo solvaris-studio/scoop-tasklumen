@@ -51,13 +51,16 @@ jobs:
           $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
           $version = (Get-Content bucket/tasklumen.json -Raw | ConvertFrom-Json).version
           $manifest = (Resolve-Path bucket/tasklumen.json).Path
-          # Scoop takes its shims from here, and lists the folder of the finished ones before it makes any.
-          New-Item -ItemType Directory "$env:SCOOP\apps\scoop", "$env:SCOOP\shims" | Out-Null
+          # Scoop takes its shims from here, and lists the two other folders before it makes them.
+          New-Item -ItemType Directory "$env:SCOOP\apps\scoop", "$env:SCOOP\shims", "$env:SCOOP\buckets" | Out-Null
           Move-Item scoop "$env:SCOOP\apps\scoop\current"
-          $scoop = "$env:SCOOP\apps\scoop\current\bin\scoop.ps1"
+          # Its scripts go on after small errors, as they do for a person. What counts is asserted below.
+          function Invoke-Scoop { $ErrorActionPreference = 'Continue'; & "$env:SCOOP\apps\scoop\current\bin\scoop.ps1" @args }
+          # Otherwise it first updates itself, and then it is not the version above.
+          Invoke-Scoop config last_update ([DateTime]::Now.ToString('o'))
           function Assert($fact, $text) { if (-not $fact) { throw "not true: $text" }; "ok: $text" }
 
-          & $scoop install $manifest
+          Invoke-Scoop install $manifest
           Assert (Test-Path "$app\current\tasklumen.exe") 'the app is there'
           Assert (-not (Test-Path "$app\current\tasklumen.portable")) 'its data does not go into the folder of the version'
           Assert ((& "$env:SCOOP\shims\tl.exe" --version) -like "*$version*") "tl is $version"
@@ -66,6 +69,6 @@ jobs:
           # As if Tasklumen had been set to start with Windows.
           if (-not (Test-Path $run)) { New-Item $run | Out-Null }
           Set-ItemProperty $run -Name Tasklumen -Value "`"$app\current\tasklumen.exe`" --tray"
-          & $scoop uninstall tasklumen
+          Invoke-Scoop uninstall tasklumen
           Assert (-not (Test-Path $app)) 'the app is gone'
           Assert (-not (Get-Item $run).GetValue('Tasklumen')) 'it does not start with Windows any more'
