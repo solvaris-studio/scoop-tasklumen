@@ -51,8 +51,8 @@ jobs:
           $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
           $version = (Get-Content bucket/tasklumen.json -Raw | ConvertFrom-Json).version
           $manifest = (Resolve-Path bucket/tasklumen.json).Path
-          # Scoop takes its shims from here.
-          New-Item -ItemType Directory "$env:SCOOP\apps\scoop" | Out-Null
+          # Scoop takes its shims from here, and lists the folder of the finished ones before it makes any.
+          New-Item -ItemType Directory "$env:SCOOP\apps\scoop", "$env:SCOOP\shims" | Out-Null
           Move-Item scoop "$env:SCOOP\apps\scoop\current"
           $scoop = "$env:SCOOP\apps\scoop\current\bin\scoop.ps1"
           function Assert($fact, $text) { if (-not $fact) { throw "not true: $text" }; "ok: $text" }
