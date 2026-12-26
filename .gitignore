@@ -1,0 +1,10 @@
+__pycache__/
+*.local.md
+*.log
+*.tmp
+*.zip
+*.exe
+.env
+.env.*
+*.key
+*.pem

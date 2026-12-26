@@ -1,0 +1,106 @@
+# Opens a pull request when Tasklumen has a newer release than the manifest, and tests it.
+# It never writes to main: a person reviews and merges the pull request.
+# Needs no secret beyond the GITHUB_TOKEN that Actions creates for each run.
+# GitHub stops the schedule of a repository in which nothing happened for 60 days. To start it again:
+# Actions tab -> "Update manifest" -> Enable workflow.
+name: Update manifest
+
+on:
+  schedule:
+    - cron: "41 */6 * * *" # every six hours (UTC)
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: update-manifest
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write # push the update branch
+      pull-requests: write # open the pull request
+    outputs:
+      branch: ${{ steps.pull-request.outputs.branch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+
+      - name: Check the newest release and update the manifest
+        id: manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/update_manifest.py "$RUNNER_TEMP/zips"
+
+      - name: The files were built by the release workflow of Tasklumen, from this tag
+        if: steps.manifest.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.manifest.outputs.version }}
+        run: |
+          for zip in "$RUNNER_TEMP"/zips/*.zip; do
+            gh attestation verify "$zip" --repo solvaris-studio/tasklumen \
+              --signer-workflow solvaris-studio/tasklumen/.github/workflows/release.yml \
+              --source-ref "refs/tags/v$VERSION" --deny-self-hosted-runners
+          done
+
+      - name: Open a pull request
+        id: pull-request
+        if: steps.manifest.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.manifest.outputs.version }}
+          X64: ${{ steps.manifest.outputs.x64 }}
+          ARM64: ${{ steps.manifest.outputs.arm64 }}
+        run: |
+          set -euo pipefail
+          branch="agent/actions-tasklumen-$VERSION"
+
+          # One pull request per version. A closed one stays closed.
+          existing=$(gh pr list --head "$branch" --state all --json url --jq '.[0].url // ""')
+          if [ -n "$existing" ]; then
+            echo "A pull request for $VERSION already exists: $existing" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          # The branch can be left over from a run that could not open the pull request.
+          # Reuse it as it is (no force push).
+          if git ls-remote --exit-code --heads origin "$branch" > /dev/null; then
+            git fetch origin "$branch"
+            if ! git diff --quiet FETCH_HEAD -- bucket/tasklumen.json; then
+              echo "Branch $branch exists with a different manifest. Check it by hand." >&2
+              exit 1
+            fi
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git switch -c "$branch"
+            git commit -m "Tasklumen $VERSION" -- bucket/tasklumen.json
+            git push origin "$branch"
+          fi
+
+          cat > "$RUNNER_TEMP/body.md" <<EOF
+          Updates the manifest to [Tasklumen $VERSION](https://github.com/solvaris-studio/tasklumen/releases/tag/v$VERSION).
+
+          SHA-256: x64 \`$X64\`, ARM64 \`$ARM64\`
+
+          The workflow has checked: both downloaded zips have these hashes, they match \`SHA256SUMS.txt\` of the release, GitHub says that the release workflow of Tasklumen built them from the tag, and only the version, the addresses and the hashes changed.
+
+          This run also installs and uninstalls the new version with Scoop on x64 and ARM64: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
+          EOF
+          gh pr create --base main --head "$branch" --title "Tasklumen $VERSION" --body-file "$RUNNER_TEMP/body.md" >> "$GITHUB_STEP_SUMMARY"
+          echo "branch=$branch" >> "$GITHUB_OUTPUT"
+
+  # A pull request that a workflow opens starts no other workflow, so its test runs here.
+  test:
+    needs: update
+    if: needs.update.outputs.branch != ''
+    permissions:
+      contents: read
+    uses: ./.github/workflows/test.yml
+    with:
+      ref: ${{ needs.update.outputs.branch }}

@@ -1,0 +1,71 @@
+# Installs Tasklumen from the manifest with Scoop on machines of GitHub, and uninstalls it again.
+name: Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        description: The branch with the manifest
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  scoop:
+    name: Scoop (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x64, os: windows-2025 }
+          - { arch: arm64, os: windows-11-arm }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ScoopInstaller/Scoop
+          ref: e6aa3b366bdee8ed138c1e0f7b85192ebdd35d0f # v0.6.0
+          path: scoop
+          persist-credentials: false
+      - name: The manifest fits the schema of Scoop
+        shell: pwsh
+        run: |
+          if (-not (Test-Json -Path bucket/tasklumen.json -SchemaFile scoop/schema.json)) { throw 'the manifest does not fit' }
+      - name: Install, look and uninstall
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:SCOOP = Join-Path $env:RUNNER_TEMP 'home'
+          $app = Join-Path $env:SCOOP 'apps\tasklumen'
+          $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+          $version = (Get-Content bucket/tasklumen.json -Raw | ConvertFrom-Json).version
+          $manifest = (Resolve-Path bucket/tasklumen.json).Path
+          # Scoop takes its shims from here.
+          New-Item -ItemType Directory "$env:SCOOP\apps\scoop" | Out-Null
+          Move-Item scoop "$env:SCOOP\apps\scoop\current"
+          $scoop = "$env:SCOOP\apps\scoop\current\bin\scoop.ps1"
+          function Assert($fact, $text) { if (-not $fact) { throw "not true: $text" }; "ok: $text" }
+
+          & $scoop install $manifest
+          Assert (Test-Path "$app\current\tasklumen.exe") 'the app is there'
+          Assert (-not (Test-Path "$app\current\tasklumen.portable")) 'its data does not go into the folder of the version'
+          Assert ((& "$env:SCOOP\shims\tl.exe" --version) -like "*$version*") "tl is $version"
+          Assert (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Scoop Apps\Tasklumen.lnk") 'the Start menu has it'
+
+          # As if Tasklumen had been set to start with Windows.
+          if (-not (Test-Path $run)) { New-Item $run | Out-Null }
+          Set-ItemProperty $run -Name Tasklumen -Value "`"$app\current\tasklumen.exe`" --tray"
+          & $scoop uninstall tasklumen
+          Assert (-not (Test-Path $app)) 'the app is gone'
+          Assert (-not (Get-Item $run).GetValue('Tasklumen')) 'it does not start with Windows any more'
